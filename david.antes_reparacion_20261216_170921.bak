@@ -1,0 +1,233 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "87d90a8e",
+   "metadata": {},
+   "source": "# Clasificación de caña\nUsamos una CNN para clasificar imágenes de caña en no madura, madura negra y madura española. Partimos del dataset v6 y comparamos la misma CNN variando aumentos y balanceo.\n"
+  },
+  {
+   "cell_type": "markdown",
+   "id": "2caac517",
+   "metadata": {},
+   "source": "## 1. Instalar librerías\nEjecutamos esta celda si faltan las librerías.\n"
+  },
+  {
+   "cell_type": "code",
+   "id": "18770830",
+   "metadata": {},
+   "source": "%pip install \"tensorflow>=2.16\" numpy pandas matplotlib scikit-learn Pillow\n",
+   "execution_count": null,
+   "outputs": []
+  },
+  {
+   "cell_type": "markdown",
+   "id": "3e443892",
+   "metadata": {},
+   "source": "## 2. Importar librerías\nCargamos las herramientas y fijamos una semilla.\n"
+  },
+  {
+   "cell_type": "code",
+   "id": "bf589695",
+   "metadata": {},
+   "source": "from pathlib import Path\nfrom datetime import datetime\nimport json\nimport numpy as np\nimport pandas as pd\nimport tensorflow as tf\nimport matplotlib.pyplot as plt\nfrom PIL import Image, ImageOps\nfrom sklearn.metrics import classification_report, ConfusionMatrixDisplay\n\nSEMILLA = 42\ntf.keras.utils.set_random_seed(SEMILLA)\n",
+   "execution_count": null,
+   "outputs": []
+  },
+  {
+   "cell_type": "markdown",
+   "id": "6b115111",
+   "metadata": {},
+   "source": "## 3. Configurar\nUsamos la última v6 disponible, imágenes de 96 × 64 píxeles RGB y un máximo de 120 épocas.\n"
+  },
+  {
+   "cell_type": "code",
+   "id": "2288f6a0",
+   "metadata": {},
+   "source": "candidatos = [q for p in [Path.cwd(), *Path.cwd().parents] for q in (p, p / \"proyecto\")]\nPROYECTO = next(p for p in candidatos if (p / \"IMAGENES PARA DATASETD\").is_dir())\nversiones = sorted((PROYECTO / \"datasets_preprocesados\").glob(\"*/v6_final/manifest.csv\"))\nif not versiones:\n    raise FileNotFoundError(\"Ejecuta primero el preprocesamiento hasta v6.\")\nDATASET = versiones[-1].parent\n\nTAMANO = (96, 64)\nEPOCAS = 120\nLOTE = 16\nPACIENCIA = 4\nSOLO_APROBADAS = False\nCLASES = [\"no madura\", \"madura negra\", \"madura española\"]\nSALIDA = PROYECTO / \"resultados_david\" / datetime.now().strftime(\"%Y%m%d_%H%M%S_%f\")\nSALIDA.mkdir(parents=True)\nprint(\"Dataset:\", DATASET)\nprint(\"Resultados:\", SALIDA)\n",
+   "execution_count": null,
+   "outputs": []
+  },
+  {
+   "cell_type": "markdown",
+   "id": "acf987fb",
+   "metadata": {},
+   "source": "## 4. Leer el dataset\nExcluimos rechazadas y duplicadas. SOLO_APROBADAS=False también incluye fotos pendientes de revisión.\n"
+  },
+  {
+   "cell_type": "code",
+   "id": "1c35ea9b",
+   "metadata": {},
+   "source": "df = pd.read_csv(DATASET / \"revision.csv\", keep_default_na=False)\nduplicadas = df.duplicado_exacto.astype(str).str.lower().eq(\"true\")\ndf = df[~duplicadas & df.estado.ne(\"rechazado\")].copy()\nif SOLO_APROBADAS:\n    df = df[df.estado.eq(\"aprobado\")].copy()\nassert len(df) > 0, \"No hay imágenes seleccionadas. Revisa revision.csv.\"\n\netiquetas = {\"Inmaduras\": 0, \"Maduras/negra\": 1, \"Maduras/española\": 2}\ndf[\"clase\"] = df.estrato.map(etiquetas)\nassert df.clase.notna().all(), \"Hay una carpeta de clase no reconocida.\"\ndf[\"clase\"] = df.clase.astype(int)\nassert df.split.isin([\"train\", \"val\", \"test\"]).all()\nassert df.groupby(\"grupo\").split.nunique().max() == 1, \"Un ejemplar aparece en varias particiones.\"\nassert df.groupby(\"hash_pixeles\").split.nunique().max() == 1, \"Un duplicado aparece en varias particiones.\"\ndf.to_csv(SALIDA / \"datos_utilizados.csv\", index=False)\nprint(\"Fotos pendientes de revisión incluidas:\", int(df.estado.eq(\"pendiente\").sum()))\ndisplay(pd.crosstab(df.split, df.estrato))\n",
+   "execution_count": null,
+   "outputs": []
+  },
+  {
+   "cell_type": "markdown",
+   "id": "f95b9abb",
+   "metadata": {},
+   "source": "## 5. Cargar las imágenes\nReducimos cada imagen a 96 de alto y 64 de ancho, conservando sus tres canales de color.\n"
+  },
+  {
+   "cell_type": "code",
+   "id": "3e753fe5",
+   "metadata": {},
+   "source": "def leer_imagen(ruta):\n    with Image.open(ruta) as im:\n        im = ImageOps.exif_transpose(im).convert(\"RGB\")\n        im = im.resize((TAMANO[1], TAMANO[0]), Image.Resampling.LANCZOS)\n        return np.asarray(im, dtype=np.float32)\n\nX = np.stack([leer_imagen(DATASET / ruta) for ruta in df.ruta_final])\ny = df.clase.to_numpy(dtype=np.int32)\nprint(\"X:\", X.shape, \"y:\", y.shape)\n",
+   "execution_count": null,
+   "outputs": []
+  },
+  {
+   "cell_type": "markdown",
+   "id": "c362498f",
+   "metadata": {},
+   "source": "## 6. Separar los datos\nRespetamos train, val y test de v6. Las fotos de un mismo ejemplar quedan en una sola partición.\n"
+  },
+  {
+   "cell_type": "code",
+   "id": "6ef030a8",
+   "metadata": {},
+   "source": "train = df.split.eq(\"train\").to_numpy()\nval = df.split.eq(\"val\").to_numpy()\ntest = df.split.eq(\"test\").to_numpy()\nX_train, y_train = X[train], y[train]\nX_val, y_val = X[val], y[val]\nX_test, y_test = X[test], y[test]\n\nfor nombre, datos, clases in [(\"train\", X_train, y_train), (\"val\", X_val, y_val), (\"test\", X_test, y_test)]:\n    assert set(clases) == {0, 1, 2}, f\"Faltan clases en {nombre}. Revisa la selección de fotos.\"\n    print(nombre, datos.shape)\n",
+   "execution_count": null,
+   "outputs": []
+  },
+  {
+   "cell_type": "markdown",
+   "id": "7a062f73",
+   "metadata": {},
+   "source": "## 7. Aumentar los datos\nAl entrenar aplicamos reflejos horizontales, giros de hasta 7.2 grados y desplazamientos de hasta 3%. No modificamos tono ni saturación.\n"
+  },
+  {
+   "cell_type": "code",
+   "id": "2a699ec6",
+   "metadata": {},
+   "source": "@tf.keras.utils.register_keras_serializable(package=\"Cana\")\nclass Aumentos(tf.keras.layers.Layer):\n    def __init__(self, **kwargs):\n        super().__init__(**kwargs)\n        self.reflejar = tf.keras.layers.RandomFlip(\"horizontal\", seed=SEMILLA)\n        self.girar = tf.keras.layers.RandomRotation(0.02, fill_mode=\"constant\", fill_value=210, seed=SEMILLA + 1)\n        self.mover = tf.keras.layers.RandomTranslation(0.03, 0.03, fill_mode=\"constant\", fill_value=210, seed=SEMILLA + 2)\n\n    def call(self, entradas, training=False):\n        x = self.reflejar(entradas, training=training)\n        x = self.girar(x, training=training)\n        return self.mover(x, training=training)\n\n    def get_config(self):\n        return super().get_config()\n",
+   "execution_count": null,
+   "outputs": []
+  },
+  {
+   "cell_type": "markdown",
+   "id": "e5288491",
+   "metadata": {},
+   "source": "## 8. Crear la CNN por clases\nEn `__init__` creamos las capas y en `call` indicamos su orden. Usamos tres convoluciones con 16, 32 y 64 filtros, cada una seguida de MaxPooling. El promedio global resume los mapas y las capas densas clasifican la imagen.\n"
+  },
+  {
+   "cell_type": "code",
+   "id": "5e62f070",
+   "metadata": {},
+   "source": "@tf.keras.utils.register_keras_serializable(package=\"Cana\")\nclass ModeloDavid(tf.keras.Model):\n    def __init__(self, usar_aumentos=True, **kwargs):\n        super().__init__(**kwargs)\n        self.usar_aumentos = usar_aumentos\n        self.aumentos = Aumentos(name=\"aumentos\")\n        self.normalizar = tf.keras.layers.Rescaling(1.0 / 255)\n        self.conv1 = tf.keras.layers.Conv2D(16, 3, padding=\"same\", activation=\"relu\")\n        self.pool1 = tf.keras.layers.MaxPooling2D(2)\n        self.conv2 = tf.keras.layers.Conv2D(32, 3, padding=\"same\", activation=\"relu\")\n        self.pool2 = tf.keras.layers.MaxPooling2D(2)\n        self.conv3 = tf.keras.layers.Conv2D(64, 3, padding=\"same\", activation=\"relu\")\n        self.pool3 = tf.keras.layers.MaxPooling2D(2)\n        self.promedio = tf.keras.layers.GlobalAveragePooling2D()\n        self.oculta = tf.keras.layers.Dense(64, activation=\"relu\")\n        self.dropout = tf.keras.layers.Dropout(0.3)\n        self.salida = tf.keras.layers.Dense(3, activation=\"softmax\")\n\n    def call(self, entradas, training=False):\n        x = self.aumentos(entradas, training=training and self.usar_aumentos)\n        x = self.normalizar(x)\n        x = self.pool1(self.conv1(x))\n        x = self.pool2(self.conv2(x))\n        x = self.pool3(self.conv3(x))\n        x = self.promedio(x)\n        x = self.oculta(x)\n        x = self.dropout(x, training=training)\n        return self.salida(x)\n\n    def get_config(self):\n        return {**super().get_config(), \"usar_aumentos\": self.usar_aumentos}\n",
+   "execution_count": null,
+   "outputs": []
+  },
+  {
+   "cell_type": "markdown",
+   "id": "70669a0e",
+   "metadata": {},
+   "source": "## Preparar la ablación\nComparamos las cuatro combinaciones de aumentos y balanceo con la misma semilla. El balanceo da más peso a las clases menos frecuentes en entrenamiento. Se conservan todas las imágenes y las mismas particiones.\n"
+  },
+  {
+   "cell_type": "code",
+   "id": "dcb004c2",
+   "metadata": {},
+   "source": "NOMBRE = \"David\"\nconteos = np.bincount(y_train, minlength=3)\npesos = {i: float(len(y_train) / (3 * conteos[i])) for i in range(3)}\n\ndef crear_modelo(con):\n    tf.keras.backend.clear_session()\n    tf.keras.utils.set_random_seed(SEMILLA)\n    modelo = ModeloDavid(usar_aumentos=con)\n    modelo(tf.zeros((1, *TAMANO, 3)))\n    modelo.compile(optimizer=tf.keras.optimizers.Adam(0.001),\n                   loss=\"sparse_categorical_crossentropy\", metrics=[\"accuracy\"])\n    return modelo\n\nvariantes = [\n    (\"Ambos\", True, True),\n    (\"Solo aumentos\", True, False),\n    (\"Solo balanceo\", False, True),\n    (\"Sin ambos\", False, False)\n]\nprint(\"Pesos por clase\", dict(zip(CLASES, pesos.values())))\n",
+   "outputs": [],
+   "execution_count": null
+  },
+  {
+   "cell_type": "markdown",
+   "id": "e676dae3",
+   "metadata": {},
+   "source": "## Entrenar y elegir la mejor época\nLa tasa se reduce a la mitad tras 2 épocas sin mejora. Tras 4 se detiene el entrenamiento y se recupera el mínimo de pérdida de validación.\n"
+  },
+  {
+   "cell_type": "code",
+   "id": "a004c103",
+   "metadata": {},
+   "source": "def entrenar(modelo, carpeta, balanceo):\n    callbacks = [\n        tf.keras.callbacks.EarlyStopping(monitor=\"val_loss\", patience=PACIENCIA, restore_best_weights=True),\n        tf.keras.callbacks.ReduceLROnPlateau(monitor=\"val_loss\", patience=2, factor=0.5, min_lr=1e-6),\n        tf.keras.callbacks.ModelCheckpoint(carpeta / \"mejor.weights.h5\", monitor=\"val_loss\",\n                                           save_best_only=True, save_weights_only=True)\n    ]\n    historia = modelo.fit(X_train, y_train, validation_data=(X_val, y_val),\n                          epochs=EPOCAS, batch_size=LOTE, class_weight=pesos if balanceo else None,\n                          callbacks=callbacks, shuffle=True, verbose=2)\n    modelo.load_weights(carpeta / \"mejor.weights.h5\")\n    historial = pd.DataFrame(historia.history)\n    historial.index = np.arange(1, len(historial) + 1)\n    historial.index.name = \"epoca\"\n    historial.to_csv(carpeta / \"historial.csv\")\n    return historial\n",
+   "outputs": [],
+   "execution_count": null
+  },
+  {
+   "cell_type": "markdown",
+   "id": "0a767aa0",
+   "metadata": {},
+   "source": "## Calcular las métricas\nTomamos la accuracy de validación de la época elegida. Calculamos las demás métricas en prueba. El promedio macro da el mismo peso a cada clase.\n"
+  },
+  {
+   "cell_type": "code",
+   "id": "720f063f",
+   "metadata": {},
+   "source": "from sklearn.metrics import confusion_matrix\n\ndef resumir(nombre, carpeta, historial, prob, loss, total, entrenables, variante, con, balanceo):\n    pred = prob.argmax(axis=1)\n    informe = classification_report(y_test, pred, labels=[0, 1, 2], target_names=CLASES,\n                                    output_dict=True, zero_division=0)\n    macro = informe[\"macro avg\"]\n    mejor = int(historial.val_loss.idxmin())\n    aciertos = int((pred == y_test).sum())\n    fila = dict(modelo=nombre, variante=variante, aumentos=con, balanceo=balanceo,\n                train=len(y_train), val=len(y_val), test=len(y_test),\n                epocas=len(historial), mejor_epoca=mejor,\n                accuracy_val=historial.loc[mejor, \"val_accuracy\"],\n                accuracy_test=aciertos / len(y_test), precision_macro=macro[\"precision\"],\n                recall_macro=macro[\"recall\"], f1_macro=macro[\"f1-score\"], loss_test=loss,\n                correctas=aciertos, incorrectas=len(y_test)-aciertos,\n                parametros=total, entrenables=entrenables)\n    pd.DataFrame([fila]).to_csv(carpeta / \"metricas_test.csv\", index=False)\n    pd.DataFrame(informe).T.to_csv(carpeta / \"reporte_test.csv\")\n    tabla = df.loc[test, [\"ruta_final\", \"grupo\", \"estrato\"]].copy()\n    tabla[\"prediccion\"] = np.array(CLASES)[pred]\n    tabla[CLASES] = prob\n    tabla.to_csv(carpeta / \"predicciones_test.csv\", index=False)\n    matriz = confusion_matrix(y_test, pred, labels=[0, 1, 2])\n    pd.DataFrame(matriz, index=CLASES, columns=CLASES).to_csv(carpeta / \"matriz_confusion.csv\")\n    return fila, matriz\n",
+   "outputs": [],
+   "execution_count": null
+  },
+  {
+   "cell_type": "markdown",
+   "id": "cb8a563b",
+   "metadata": {},
+   "source": "## Preparar las gráficas\nLa línea vertical señala la mejor época. En la matriz, las filas son clases reales y las columnas son predicciones.\n"
+  },
+  {
+   "cell_type": "code",
+   "id": "4e99672f",
+   "metadata": {},
+   "source": "def graficar(fila, carpeta, historial, matriz):\n    titulo = fila[\"modelo\"] + \" · \" + fila[\"variante\"]\n    fig, ejes = plt.subplots(1, 2, figsize=(11, 4), layout=\"constrained\")\n    fig.suptitle(titulo, fontsize=15)\n    for eje, metrica in zip(ejes, [\"accuracy\", \"loss\"]):\n        eje.plot(historial.index, historial[metrica], label=\"Entrenamiento\", color=\"#205493\")\n        eje.plot(historial.index, historial[\"val_\" + metrica], label=\"Validación\", color=\"#205493\", ls=\":\", lw=2.5)\n        eje.axvline(fila[\"mejor_epoca\"], color=\"gray\", ls=\"--\", label=\"Mínimo de loss en validación\")\n        eje.set(xlabel=\"Época\", ylabel=metrica.capitalize())\n        eje.grid(alpha=0.2)\n        eje.legend(fontsize=8)\n    fig.savefig(carpeta / \"curvas_accuracy_loss.png\", dpi=220)\n    plt.show()\n    fig, eje = plt.subplots(figsize=(6, 4.5), layout=\"constrained\")\n    ConfusionMatrixDisplay(matriz, display_labels=CLASES).plot(ax=eje, cmap=\"Blues\", colorbar=False)\n    eje.set(title=titulo + \" · prueba\", xlabel=\"Predicción\", ylabel=\"Clase real\")\n    fig.savefig(carpeta / \"matriz_confusion.png\", dpi=220)\n    plt.show()\n",
+   "outputs": [],
+   "execution_count": null
+  },
+  {
+   "cell_type": "markdown",
+   "id": "10a0e61b",
+   "metadata": {},
+   "source": "## Entrenar las cuatro variantes\nCada ejecución empieza con un modelo nuevo y guarda los resultados por separado. La selección de la época usa solo validación.\n"
+  },
+  {
+   "cell_type": "code",
+   "id": "0bd1cc93",
+   "metadata": {},
+   "source": "filas = []\nhistorias = {}\nfor variante, con, balanceo in variantes:\n    carpeta = SALIDA / variante.lower().replace(\" \", \"_\")\n    carpeta.mkdir(exist_ok=True)\n    print(NOMBRE, carpeta.name)\n    modelo = crear_modelo(con)\n    historial = entrenar(modelo, carpeta, balanceo)\n    historias[variante] = historial\n    modelo.save(carpeta / \"modelo_david.keras\")\n    loss, _ = modelo.evaluate(X_test, y_test, verbose=0)\n    prob = modelo.predict(X_test, verbose=0)\n    entrenables = sum(int(np.prod(v.shape)) for v in modelo.trainable_weights)\n    fila, matriz = resumir(NOMBRE, carpeta, historial, prob, loss, modelo.count_params(), entrenables, variante, con, balanceo)\n    filas.append(fila)\n    config = dict(clases=CLASES, dataset=str(DATASET), tamano=TAMANO, semilla=SEMILLA,\n                  lote=LOTE, paciencia=PACIENCIA, epocas_maximas=EPOCAS, **fila)\n    (carpeta / \"configuracion.json\").write_text(json.dumps(config, ensure_ascii=False, indent=2))\n    graficar(fila, carpeta, historial, matriz)\n",
+   "outputs": [],
+   "execution_count": null
+  },
+  {
+   "cell_type": "markdown",
+   "id": "f2b88063",
+   "metadata": {},
+   "source": "## Tabla de ablación\nPara medir el efecto del balanceo comparamos filas con el mismo uso de aumentos. Para medir los aumentos mantenemos fijo el balanceo. Una ejecución por variante no permite estimar la variabilidad.\n"
+  },
+  {
+   "cell_type": "code",
+   "id": "34d37785",
+   "metadata": {},
+   "source": "comparacion = pd.DataFrame(filas)\ncomparacion.to_csv(SALIDA / \"ablacion.csv\", index=False)\ndisplay(comparacion.set_index(\"variante\").T.round(5))\nprint(\"Resultados guardados en\", SALIDA)\n",
+   "outputs": [],
+   "execution_count": null
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "id": "4373a925",
+   "source": "## Curvas superpuestas\nCada color identifica una variante. La línea continua representa entrenamiento y la punteada representa validación. Comparamos las pérdidas de validación porque el balanceo modifica la escala de la pérdida de entrenamiento.\n"
+  },
+  {
+   "cell_type": "code",
+   "metadata": {},
+   "id": "bcb206d2",
+   "execution_count": null,
+   "outputs": [],
+   "source": "from matplotlib.lines import Line2D\nfrom matplotlib.ticker import MaxNLocator, PercentFormatter\n\ndef superponer(nombre, historias, destino):\n    colores = [\"#1761AD\", \"#C34412\", \"#00836B\", \"#813DA5\"]\n    fig, ejes = plt.subplots(2, 1, figsize=(11, 8.5))\n    fig.subplots_adjust(top=.83, bottom=.105, left=.095, right=.97, hspace=.36)\n    fig.suptitle(nombre + \"  ·  Aumento de datos y balanceo\", fontsize=17, weight=\"bold\", y=.978)\n    leyenda = [Line2D([], [], color=c, lw=4, label=v) for v, c in zip(historias, colores)]\n    fig.legend(handles=leyenda, loc=\"upper center\", ncol=4, bbox_to_anchor=(.5,.937), frameon=False)\n    estilos = [Line2D([], [], color=\"#223345\", lw=2.5, ls=ls, label=t)\n               for ls, t in [(\"-\", \"Entrenamiento\"), (\":\", \"Validación\")]]\n    fig.legend(handles=estilos, loc=\"upper center\", ncol=2, bbox_to_anchor=(.5,.901), frameon=False)\n    for ax, metrica in zip(ejes, [\"accuracy\", \"loss\"]):\n        for prefijo, estilo in [(\"\", \"-\"), (\"val_\", \":\")]:\n            for h, color in zip(historias.values(), colores):\n                ax.plot(h.index, h[prefijo + metrica], color=color, ls=estilo,\n                        lw=2.1 if not prefijo else 2.6, dash_capstyle=\"round\")\n        ax.xaxis.set_major_locator(MaxNLocator(integer=True, nbins=14))\n        ax.set_ylabel(metrica.capitalize(), weight=\"bold\")\n        ax.grid(alpha=.18)\n        ax.spines[[\"top\",\"right\"]].set_visible(False)\n        ax.margins(x=.015)\n    ejes[0].yaxis.set_major_formatter(PercentFormatter(1, decimals=0))\n    ejes[1].set_xlabel(\"Época\")\n    fig.text(.5,.025,\"Cada curva termina al detenerse el entrenamiento. El balanceo pondera solo la pérdida de entrenamiento.\",\n             ha=\"center\", fontsize=10, color=\"#435466\")\n    fig.savefig(destino / \"curvas_superpuestas.png\", dpi=220)\n    fig.savefig(destino / \"curvas_superpuestas.pdf\")\n    plt.show()\n\nsuperponer(NOMBRE, historias, SALIDA)\n"
+  }
+ ],
+ "metadata": {
+  "kernelspec": {
+   "display_name": "Python 3",
+   "language": "python",
+   "name": "python3"
+  },
+  "language_info": {
+   "name": "python",
+   "version": "3.14.10"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
