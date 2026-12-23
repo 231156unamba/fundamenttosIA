@@ -1,0 +1,16 @@
+{
+  "ejecucion_original": "comparacion_120/David/sin_aumentos",
+  "variante": "Solo balanceo",
+  "dataset": "20261122_203223_361839/v6_final",
+  "entradas": "RGB uint8, alto 96, ancho 64, Lanczos. Orden de datos_utilizados.csv. Normalización dentro del modelo.",
+  "nota": "Evaluación del checkpoint original; historial original de entrenamiento. Un entrenamiento nuevo constituye otra ejecución.",
+  "sha256": {
+    "datos/particiones.csv": "bd2e50b471ffec1c622d072bbc448c029988ee2a3ad9ac7bb4c5d54453655e70",
+    "datos/imagenes.npz": "d3c9f1c15100833dcb21ce2a6cc01361014f52e61d8f49ce399e7ab2841baf8c",
+    "modelo/cnn.keras": "636550a04d9be4a909ae7fe113a0e8ea761bdc9541a699fc20e018ddef836ea5",
+    "modelo/config.json": "fad264ee92c36bb3b7a8232c86615945c2438affc82eea5dcfd0e6dd522a8e57",
+    "modelo/historial.csv": "8a889c4e82d6ee66ecedfd2c60338866971518b274f3e6ceef83fbb67b2098ca",
+    "modelo/predicciones.npy": "6147cae3f7c06a1ad144fbd9840ad28300ff81223c6f0bf0fb8a5d780ba7d924",
+    "modelo/metricas.csv": "0f3fd5eff44db03929964448e89005f04de09406dd1ddf973df00a0d0c98fb44"
+  }
+}
