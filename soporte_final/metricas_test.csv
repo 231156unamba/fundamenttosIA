@@ -1,2 +1,0 @@
-modelo,aumentos,train,val,test,epocas,mejor_epoca,accuracy_val,accuracy_test,precision_macro,recall_macro,f1_macro,loss_test,correctas,incorrectas,parametros,entrenables
-David,False,225,48,48,22,18,0.9791666865348816,0.9791666666666666,0.9743589743589745,0.9861111111111112,0.9795744680851063,0.14988850057125092,47,1,27939,27939
